@@ -18,11 +18,30 @@ class CustosServicos:
     """
 
     def __init__(self):
+        self.token = self.get_token()
+        resumo = {}
         for i in sheets:
             ano, id_sheets = i, sheets[i]
             custos = self.getCustosServicos(ano, id_sheets)
             if custos:
-                self.update_database(custos, ano)
+                resumo[ano] = self.update_database(custos, ano)
+
+        self.print_resumo(resumo)
+
+    def print_resumo(self, resumo):
+        print("\n===== Resumo da execução =====")
+        totais = {"validadas": 0, "enviadas": 0, "ignoradas": 0, "falhas": 0}
+        for ano, r in resumo.items():
+            print(
+                f"Ano {ano}: validadas={r['validadas']} | enviadas={r['enviadas']} | "
+                f"ignoradas={r['ignoradas']} | falhas_envio={r['falhas']}"
+            )
+            for chave in totais:
+                totais[chave] += r[chave]
+        print(
+            f"Total: validadas={totais['validadas']} | enviadas={totais['enviadas']} | "
+            f"ignoradas={totais['ignoradas']} | falhas_envio={totais['falhas']}"
+        )
 
     def getCustosServicos(self, ano: str, id_sheets: str):
         """Obter custos de serviços da planilha."""
@@ -45,11 +64,13 @@ class CustosServicos:
 
     def parse_date(self, value):
         try:
-            return datetime.strptime(value, "%d/%m/%Y").strftime("%Y-%m-%d")
+            return datetime.strptime(str(value).strip(), "%d/%m/%Y").strftime(
+                "%Y-%m-%d"
+            )
         except Exception:
             try:
                 return (
-                    datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+                    datetime.strptime(str(value).strip(), "%Y-%m-%d %H:%M:%S")
                     .date()
                     .isoformat()
                 )
@@ -78,6 +99,14 @@ class CustosServicos:
         maoObra = 0
 
         dataServico = self.parse_date(row[3])
+        if dataServico is None:
+            print(
+                f"[ATENÇÃO] Ano {ano}, linha {linha_atual}, OS {row[2]!r}: "
+                f"DATA_SERVIÇO inválida ou vazia ({row[3]!r}). "
+                f"Linha não enviada, corrigir na planilha."
+            )
+            return None
+
         dataInclusao = self.parse_date(row[4])
         valorTotal = self.parse_float(row[33])
         custoAdicional = self.parse_float(row[31])
@@ -126,12 +155,18 @@ class CustosServicos:
 
     def send_request(self, payload, page):
         url = "https://api.efop.cobli.co/v1/driver-installer/service-cost/save-items"
-        token = self.get_token()
-        headers = {"X-API-KEY": token, "Content-Type": "application/json"}
-        response = requests.post(url, data=json.dumps(payload), headers=headers)
-        print(
-            f"Página {page} - Qtd items {len(payload)} - Status Code: {response.status_code}"
-        )
+        headers = {"X-API-KEY": self.token, "Content-Type": "application/json"}
+        try:
+            response = requests.post(url, data=json.dumps(payload), headers=headers)
+            print(
+                f"Página {page} - Qtd items {len(payload)} - Status Code: {response.status_code}"
+            )
+            return response.status_code == 200
+        except Exception as e:
+            print(
+                f"[ERRO] Página {page} - Qtd items {len(payload)} - Falha ao enviar: {e}"
+            )
+            return False
 
     def get_token(self):
         url = "https://api.efop.cobli.co/v1/driver-installer/authentication/finalizator"
@@ -151,17 +186,40 @@ class CustosServicos:
     def update_database(self, custos, ano):
         payload = []
         page = 1
+        ignoradas = 0
+        enviadas = 0
+        falhas = 0
 
         for index, row in enumerate(custos):
             item = self.constroi_item(row, index + 2, ano)
+            if item is None:
+                ignoradas += 1
+                continue
             payload.append(item)
             if len(payload) == 1000:
-                self.send_request(payload, page)
+                if self.send_request(payload, page):
+                    enviadas += len(payload)
+                else:
+                    falhas += len(payload)
                 payload = []
                 page += 1
 
         if len(payload) > 0:
-            self.send_request(payload, page)
+            if self.send_request(payload, page):
+                enviadas += len(payload)
+            else:
+                falhas += len(payload)
+
+        if ignoradas:
+            print(f"Ano {ano}: {ignoradas} linha(s) ignorada(s) por DATA_SERVIÇO inválida.")
+
+        return {
+            "validadas": len(custos) - ignoradas,
+            "enviadas": enviadas,
+            "ignoradas": ignoradas,
+            "falhas": falhas,
+        }
 
 
-CustosServicos()
+if __name__ == "__main__":
+    CustosServicos()
